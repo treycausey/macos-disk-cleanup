@@ -32,6 +32,8 @@ df -h /System/Volumes/Data
 printf "\n=== Top-level home usage (largest 20) ===\n"
 entries=()
 skipped=()
+# Hidden caches and agent data are often among the largest home entries.
+shopt -s dotglob nullglob
 for e in "$ROOT"/*; do
   [ -e "$e" ] || [ -L "$e" ] || continue
   if skip_entry "$e"; then skipped+=("$e"); else entries+=("$e"); fi

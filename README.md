@@ -27,6 +27,7 @@ Use this skill when you want to:
 
 - `scripts/scan_disk_usage.sh`
   - Produces a quick storage report (`df`, large directories, and large files)
+  - Includes hidden files and directories in the top-level home usage section
 - `scripts/cleanup_targets.sh`
   - Supports dry run and apply mode for curated cleanup categories
 
