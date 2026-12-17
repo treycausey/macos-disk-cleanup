@@ -1,59 +1,80 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-ROOT="${1:-$HOME}"
+shopt -s dotglob nullglob
+quick=false
+case ${1:-} in
+  --quick) quick=true; shift ;;
+  --help) echo 'Usage: scan_disk_usage.sh [--quick] [absolute-home-directory]'; exit ;;
+esac
+ROOT=${1:-$HOME}
+ROOT=${ROOT%/}
+# shellcheck source=scripts/volume.sh
+source "$(dirname "$0")/volume.sh"
+if (( $# > 1 )) || ! on_data "$ROOT" || [[ ! -d "$ROOT" ]]; then
+  echo 'Expected a home directory on the Data volume.' >&2
+  exit 2
+fi
 
 disk_usage() {
-  du "$@" 2>/dev/null || printf 'Note: du reported unreadable paths; usage may be incomplete.\n' >&2
+  du -x "$@" 2>/dev/null || printf 'Note: du reported unreadable paths; usage may be incomplete.\n' >&2
 }
 
-# Network and VM mounts are skipped. ~/OrbStack is OrbStack's NFS view of its
-# Linux machines: du through it ran over 10 minutes and reported a phantom
-# 317G that is not on this Mac's disk (papercut 2026-09-27). A top-level
-# entry is skipped when it is named OrbStack or is the mount point of a
-# non-local filesystem (no `local` flag in mount(8): nfs, smbfs, afpfs,
-# webdav, autofs). Every du also runs with -x, so a mount nested deeper is
-# never crossed. Local volumes mounted in the tree (~/dev on its own APFS
-# volume) are still measured: they are real disk use.
-nonlocal_mounts() {
-  mount | /usr/bin/grep -v -E '[(, ]local[,)]' | sed -n 's/^.* on \(\/.*\) ([^)]*)$/\1/p'
-}
-NONLOCAL=$(nonlocal_mounts || true)
-
-skip_entry() {
-  [ "$(basename "$1")" = "OrbStack" ] && return 0
-  [ -n "$NONLOCAL" ] && printf '%s\n' "$NONLOCAL" | /usr/bin/grep -qxF "$1" && return 0
-  return 1
+rank() {
+  printf '\n=== ~/%s top-level (largest 20, including total) ===\n' "$1"
+  if safe_path "$ROOT" "$ROOT/$1"; then
+    disk_usage -h -d 1 "$ROOT/$1" | sort -h | tail -n 20
+  else
+    echo 'Absent, inaccessible, linked or on another volume.'
+  fi
 }
 
-printf "=== Filesystem (Data volume) ===\n"
+printf '=== Filesystem (Data volume) ===\n'
+hostname
 df -h /System/Volumes/Data
-
-printf "\n=== Top-level home usage (largest 20) ===\n"
-entries=()
-skipped=()
-# Hidden caches and agent data are often among the largest home entries.
-shopt -s dotglob nullglob
-for e in "$ROOT"/*; do
-  [ -e "$e" ] || [ -L "$e" ] || continue
-  if skip_entry "$e"; then skipped+=("$e"); else entries+=("$e"); fi
+mount | awk -v home="$ROOT/" 'index($0," on " home) {print "Excluded mount: " substr($0,index($0," on ")+4)}'
+rank Library/Caches
+rank .cache
+printf '\n=== Trash and cache locations (overlapping totals, review only) ===\n'
+paths=()
+for name in .Trash .npm/_cacache .bun/install/cache .gradle/caches .cargo/registry \
+  .ollama/models \
+  Library/Logs Library/Developer/Xcode/DerivedData Library/Developer/CoreSimulator/Devices; do
+  if safe_path "$ROOT" "$ROOT/$name"; then paths+=("$ROOT/$name"); fi
 done
-if [ ${#entries[@]} -gt 0 ]; then
-  disk_usage -xsh "${entries[@]}" | sort -h | tail -n 20
+if (( ${#paths[@]} )); then disk_usage -sh "${paths[@]}" | sort -rh; fi
+if $quick; then exit 0; fi
+
+printf '\n=== Top-level home usage (largest 20) ===\n'
+# Reuse one Library traversal for the home total and all Library sections.
+if safe_path "$ROOT" "$ROOT/Library"; then
+  library=$(disk_usage -h -d 2 "$ROOT/Library")
+else
+  library=''
 fi
-if [ ${#skipped[@]} -gt 0 ]; then
-  printf "(skipped network/VM mounts: %s)\n" "${skipped[*]}"
-fi
+entries=()
+for e in "$ROOT"/*; do
+  if [[ "$e" == "$ROOT/Library" ]]; then continue; fi
+  if [[ "$e" == "$ROOT/OrbStack" ]] || ! on_data "$e"; then
+    printf 'Skipped mount, link or inaccessible entry: %s\n' "$e"
+  else
+    entries+=("$e")
+  fi
+done
+{
+  if (( ${#entries[@]} )); then disk_usage -sh "${entries[@]}"; fi
+  printf '%s\n' "$library" | awk -F '\t' -v root="$ROOT/Library" '$2 == root'
+} | sort -h | tail -n 20
+for name in Library 'Library/Application Support' Library/Developer Library/Containers 'Library/Group Containers'; do
+  printf '\n=== ~/%s top-level (largest 20, including total) ===\n' "$name"
+  printf '%s\n' "$library" | awk -F '\t' -v root="$ROOT/$name" '
+    $2 == root || (index($2, root "/") == 1 && !index(substr($2,length(root)+2), "/"))
+  ' | sort -h | tail -n 20
+done
 
-printf "\n=== ~/Library top-level (largest 20) ===\n"
-disk_usage -x -h -d 1 "$ROOT/Library" | sort -h | tail -n 20
-
-printf "\n=== ~/Library/Application Support top-level (largest 30) ===\n"
-disk_usage -x -h -d 1 "$ROOT/Library/Application Support" | sort -h | tail -n 30
-
-printf "\n=== ~/Library/Developer top-level (largest 20) ===\n"
-disk_usage -x -h -d 1 "$ROOT/Library/Developer" | sort -h | tail -n 20
-
-printf "\n=== Large files (>1G) in common folders ===\n"
-find "$ROOT/Downloads" "$ROOT/Documents" "$ROOT/Movies" "$ROOT/Pictures" "$ROOT/dev" \
-  -xdev -type f -size +1G -print 2>/dev/null || true
+printf '\n=== Large files (>1G) in common folders, allocated sizes ===\n'
+for name in Downloads Documents Movies Pictures Desktop dev; do
+  if safe_path "$ROOT" "$ROOT/$name"; then
+    find -x "$ROOT/$name" -type f -size +1G -exec du -h {} + 2>/dev/null ||
+      echo "Partial file search in $name" >&2
+  fi
+done | sort -rh | sed -n "1,30p"

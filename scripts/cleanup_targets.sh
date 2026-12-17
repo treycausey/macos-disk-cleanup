@@ -12,19 +12,31 @@ Target categories:
   --podcasts        Remove Podcasts temp/cache downloads
   --prime-video     Remove Prime Video offline downloads
   --brave-cache     Remove Brave cache/service worker data
-  --all             Select all categories above
+  --all             Original categories above only (includes device and offline data)
+
+Opt-in cache targets (excluded from --all):
+  --derived-data    Xcode DerivedData only
+  --python-cache    Python bytecode and pip cache
+  --arduino-cache   Arduino compilation cache
+  --sccache         Compiler cache
+  --swift-cache     SwiftPM cache
+  --npm-cache       npm content cache
+  --chrome-cache    Chrome HTTP, code and GPU caches
 
 Execution controls:
+  --sizes           Show allocated sizes after the path list
   --apply           Perform the cleanup (default is dry run)
   --quit-apps       Attempt to quit related apps before cleanup
   --help            Show this help
 
 Examples:
   cleanup_targets.sh --xcode --podcasts
-  cleanup_targets.sh --all --apply --quit-apps
+  cleanup_targets.sh --derived-data --python-cache --sizes
 USAGE
 }
 
+SIZES=false
+EXTRA=()
 APPLY=false
 QUIT_APPS=false
 
@@ -53,6 +65,9 @@ while [[ $# -gt 0 ]]; do
       SELECT_PRIME=true
       SELECT_BRAVE=true
       ;;
+    --sizes) SIZES=true ;;
+    --derived-data|--python-cache|--arduino-cache|--sccache|--swift-cache|--npm-cache|--chrome-cache)
+      EXTRA+=("$1") ;;
     --apply) APPLY=true ;;
     --quit-apps) QUIT_APPS=true ;;
     --help) usage; exit 0 ;;
@@ -65,35 +80,65 @@ while [[ $# -gt 0 ]]; do
   shift
  done
 
-if ! $SELECT_XCODE && ! $SELECT_CLAUDE && ! $SELECT_PODCASTS && ! $SELECT_PRIME && ! $SELECT_BRAVE; then
+if (( ${#EXTRA[@]} == 0 )) && ! $SELECT_XCODE && ! $SELECT_CLAUDE && ! $SELECT_PODCASTS && ! $SELECT_PRIME && ! $SELECT_BRAVE; then
   echo "No cleanup targets selected." >&2
   usage
   exit 1
 fi
 
-if $QUIT_APPS; then
-  pkill -x "Xcode" || true
-  pkill -x "Simulator" || true
-  pkill -x "Podcasts" || true
-  pkill -x "Brave Browser" || true
-  pkill -x "Claude" || true
-  pkill -x "Prime Video" || true
+# shellcheck source=scripts/volume.sh
+source "$(dirname "$0")/volume.sh"
+if ! on_data "$HOME" || [[ ! -d "$HOME" ]]; then
+  echo 'Expected HOME on the Data volume.' >&2
+  exit 2
 fi
-
-if ! command -v trash >/dev/null 2>&1; then
-  echo "Missing required command: trash" >&2
-  echo "Install trash or adapt the script to your deletion policy." >&2
-  exit 1
-fi
-
 TARGETS=()
+CHROME=false
+
+eligible() {
+  safe_path "$HOME" "$1" || return 1
+  # Also refuse a tree containing a nested mount.
+  case $'\n'"$MOUNTS" in *$'\n'"$1/"*) return 1 ;; esac
+}
 
 add_if_exists() {
-  local path="$1"
-  if [[ -e "$path" ]]; then
-    TARGETS+=("$path")
+  local path="$1" existing
+  eligible "$path" || return 0
+  if (( ${#TARGETS[@]} )); then
+    for existing in "${TARGETS[@]}"; do
+      [[ "$path" != "$existing" ]] || return 0
+    done
   fi
+  TARGETS+=("$path")
 }
+
+if (( ${#EXTRA[@]} )); then
+  for flag in "${EXTRA[@]}"; do
+    case "$flag" in
+      --derived-data) add_if_exists "$HOME/Library/Developer/Xcode/DerivedData" ;;
+      --python-cache)
+        add_if_exists "$HOME/Library/Caches/com.apple.python"
+        add_if_exists "$HOME/Library/Caches/pip"
+        add_if_exists "$HOME/.cache/pip" ;;
+      --arduino-cache)
+        add_if_exists "$HOME/Library/Caches/arduino/sketches"
+        add_if_exists "$HOME/Library/Caches/arduino/cores" ;;
+      --sccache) add_if_exists "$HOME/Library/Caches/Mozilla.sccache" ;;
+      --swift-cache) add_if_exists "$HOME/Library/Caches/org.swift.swiftpm" ;;
+      --npm-cache) add_if_exists "$HOME/.npm/_cacache" ;;
+      --chrome-cache)
+        CHROME=true
+        for root in "$HOME/Library/"{Caches,"Application Support"}/Google/Chrome; do
+          safe_path "$HOME" "$root" || continue
+          for profile in "$root/Default" "$root/Profile "*; do
+            for cache in Cache "Code Cache" GPUCache; do
+              add_if_exists "$profile/$cache"
+            done
+          done
+        done ;;
+    esac
+  done
+fi
 
 if $SELECT_XCODE; then
   add_if_exists "$HOME/Library/Developer/XCTestDevices"
@@ -112,7 +157,7 @@ if $SELECT_PODCASTS; then
   add_if_exists "$HOME/Library/Group Containers/243LU875E5.groups.com.apple.podcasts/Library/Cache"
 fi
 
-if $SELECT_PRIME; then
+if $SELECT_PRIME && safe_path "$HOME" "$HOME/Library/Containers/com.amazon.aiv.AIVApp/Data/Library"; then
   for path in "$HOME/Library/Containers/com.amazon.aiv.AIVApp/Data/Library/com.apple.UserManagedAssets"*; do
     add_if_exists "$path"
   done
@@ -147,7 +192,7 @@ if $SELECT_BRAVE; then
   BRAVE_COUNT_BEFORE=${#TARGETS[@]}
 
   for brave_root in "${BRAVE_ROOTS[@]}"; do
-    [[ -d "$brave_root" ]] || continue
+    safe_path "$HOME" "$brave_root" || continue
 
     # Browser-root-level caches, shared across profiles.
     for brave_cache_dir in "${BRAVE_CACHE_DIRS[@]}"; do
@@ -166,7 +211,7 @@ if $SELECT_BRAVE; then
   if [[ ${#TARGETS[@]} -eq $BRAVE_COUNT_BEFORE ]]; then
     echo "No Brave cache directories found. Roots searched:" >&2
     for brave_root in "${BRAVE_ROOTS[@]}"; do
-      if [[ -d "$brave_root" ]]; then
+      if safe_path "$HOME" "$brave_root"; then
         echo "- $brave_root (present, no matching cache directories)" >&2
       else
         echo "- $brave_root (not present)" >&2
@@ -185,11 +230,50 @@ for path in "${TARGETS[@]}"; do
   printf -- "- %s\n" "$path"
 done
 
+if $SIZES; then
+  printf '\nAllocated sizes (estimates only):\n'
+  du -xsh "${TARGETS[@]}" | sort -rh || echo 'Partial size results.' >&2
+fi
+
 if ! $APPLY; then
   printf "\nDry run only. Re-run with --apply to perform cleanup.\n"
   exit 0
 fi
 
-trash -rf -- "${TARGETS[@]}"
-
-printf "\nCleanup complete. Empty Trash to reclaim disk space.\n"
+command -v trash >/dev/null || { echo 'Missing trash command.' >&2; exit 1; }
+if $QUIT_APPS; then
+  apps=()
+  if $SELECT_XCODE; then apps+=(Xcode Simulator); fi
+  if $SELECT_PODCASTS; then apps+=(Podcasts); fi
+  if $SELECT_BRAVE; then apps+=("Brave Browser"); fi
+  if $SELECT_CLAUDE; then apps+=(Claude); fi
+  if $SELECT_PRIME; then apps+=("Prime Video"); fi
+  if $CHROME; then apps+=("Google Chrome"); fi
+  if (( ${#EXTRA[@]} )); then
+    for flag in "${EXTRA[@]}"; do
+      if [[ "$flag" == --derived-data ]] && ! $SELECT_XCODE; then apps+=(Xcode); fi
+    done
+  fi
+  if (( ${#apps[@]} )); then
+    for app in "${apps[@]}"; do
+      if pgrep -x -u "$UID" "$app" >/dev/null; then
+        osascript -e "tell application \"$app\" to quit"
+        if pgrep -x -u "$UID" "$app" >/dev/null; then
+          echo "$app still running. No files moved." >&2
+          exit 1
+        fi
+      fi
+    done
+  fi
+fi
+for path in "${TARGETS[@]}"; do
+  eligible "$path" || { echo "Target changed: $path" >&2; exit 1; }
+done
+trash -r -- "${TARGETS[@]}"
+for path in "${TARGETS[@]}"; do
+  if [[ -e "$path" || -L "$path" ]]; then
+    echo "Still present or recreated: $path" >&2
+    exit 1
+  fi
+done
+printf '\nMoved to Trash. Review before emptying to reclaim space.\n'

@@ -1,89 +1,59 @@
 ---
 name: macos-disk-cleanup
-description: "Find macOS disk usage and move approved cleanup to Trash."
+description: "Diagnose low disk space on macOS, rank caches and large files by volume, and move only explicitly approved targets to Trash."
 ---
 
-# macOS Disk Cleanup
+# macOS disk cleanup
 
-## Overview
+Start read-only. If invoked without a specific request, diagnose the current Mac and propose a short list. Ask once about the exact paths and consequences before moving anything. Approval to scan does not authorize quitting apps, deleting files, moving data between drives or emptying Trash.
 
-Generate a fast disk-usage report, identify the biggest culprits, and carry out targeted cleanup in a safe, reversible way (move to Trash) with clear user confirmation.
+## Find the pressure first
 
-## Interactive app
+Run commands from this skill's directory. Bound long scans with the host's job runner or timeout. Stop the job if the user cancels.
 
-`diskclean` (repo `~/dev/diskclean`, github.com/treycausey/diskclean) is a web UI over these same scripts: it reads its target list from `scripts/cleanup_targets.sh`, so a change here shows up there. It runs on both Macs as launchd `com.treycausey.diskclean` at http://127.0.0.1:4510 (local only, not on the tailnet). If the user wants to click through cleanup instead of chatting, point them to it. After changing `cleanup_targets.sh` output format (the `Targets to move to Trash:` header or the `- <path>` lines), run `bun run smoke` in `~/dev/diskclean`.
+1. Run `scripts/scan_disk_usage.sh --quick`. Share the hostname, Data volume free space, excluded mounts and the largest useful candidates early. It ranks `~/Library/Caches` and `~/.cache` and measures Trash, common build and package stores, logs, simulator devices and local models. A large cache can be actively used.
+2. For a general audit or unexplained usage, run `scripts/scan_disk_usage.sh`. This adds hidden home entries, Library, Application Support, Developer, Containers, Group Containers and up to 30 large files in common folders. Report unreadable areas as partial. Never request extra permissions just to make a total exact.
+3. Drill into large entries with `du -xhd 1 "PATH" | sort -rh | head -20` only after checking the starting path with `df -h "PATH"` and checking for links. Inspect app-specific caches inside Containers without treating the container itself as disposable. Check agent sessions, worktrees, downloads, VM images, backups and model weights separately. Keep private filenames out of shared reports when categories suffice.
+4. If home usage doesn't explain pressure, inspect `diskutil apfs list`, `tmutil listlocalsnapshots /`, `df -h /Applications /Library /private/var` and, if relevant, `lsof +L1` for open deleted files. Look for shared APFS space, snapshots, simulator runtimes and sparse VM images. Do not thin snapshots, prune VMs, kill processes or clear system directories as a diagnostic step.
 
-## Never relocate app data with a symlink
+Use the requested volume. On the Studio, ~/dev can be on another disk. Verify live. Never count another disk's bytes toward the startup disk. Avoid network and OrbStack mounts. A parent total includes its children. APFS clones, snapshots, hard links, cloud placeholders and sparse files can make estimates differ from actual free space.
 
-Do not move an app's data folder to another volume and leave a symlink in its place. This applies to Messages, Photos, Mail, and anything under `~/Library/Containers`, `~/Library/Group Containers`, or `~/Library/Messages`. Sandboxed apps cannot read or write through a symlink to `/Volumes`. They fail without a visible error: the kernel log shows `Sandbox: … deny(1) file-write-create /Volumes/…`, and the app shows blank placeholders. On 2026-09-27, a cleanup session moved `~/Library/Messages/Attachments` (49 GB) to an external drive this way. No Messages attachment downloaded for 9 days.
+## Build a short, ranked proposal
 
-To free space from app data, use the app's own setting instead: Messages "Keep messages" or Messages in iCloud, Photos "Optimize Mac Storage", or the app's library-location setting. Before you move any folder off the boot volume, ask the user and name the app that owns it.
+Show the largest useful options first, with allocated size, owner, exact paths, how the data comes back and what could be lost. Separate rebuilds from downloads and irreplaceable state. If the user gave a space target, stop adding options once the low-risk choices plausibly meet it.
 
-## Quick Start
+Preview any combination with `scripts/cleanup_targets.sh --sizes --derived-data --python-cache`. Use only flags relevant to the scan. The script prints the exact matching paths before sizes. If one flag includes a path the user wants kept, omit that flag. Never pipe scan output into a cleanup command.
 
-1. Run `scripts/scan_disk_usage.sh` to gather a summary.
-2. Summarize largest directories and propose a cleanup plan.
-3. Execute cleanup with `scripts/cleanup_targets.sh ... --apply` after user confirmation.
-4. Re-check space with `df -h /System/Volumes/Data` and remind to empty Trash.
+| Opt-in flag | Scope and cost |
+| --- | --- |
+| `--derived-data` | Xcode DerivedData only. Rebuilds and package downloads may take time. Check for local package edits first. |
+| `--arduino-cache` | Arduino sketches and cores under Library/Caches. Next compilation is slower. |
+| `--sccache` | Mozilla.sccache compiler outputs. Check for a running server first. |
+| `--python-cache` | com.apple.python bytecode and pip caches under Library/Caches or .cache. Wheels may need rebuilding or downloading. |
+| `--swift-cache` | org.swift.swiftpm cache. Package fetches may require network access. |
+| `--npm-cache` | ~/.npm/_cacache only. Packages may need downloading. |
+| `--chrome-cache` | Chrome Default and Profile folders, only Cache, Code Cache and GPUCache. Close Chrome first with permission. |
 
-## Workflow
+The original flags have broader consequences. **Never use --all as a routine cleanup.** It selects the following five categories only, excluding the new opt-ins.
 
-1. **Baseline scan**
-   - `scripts/scan_disk_usage.sh`
-   - Note the top-level `~/Library` sections, plus any large files outside Library.
+- `--xcode` includes simulator devices, XCTest devices, device support, previews and DerivedData. Inspect `xcrun simctl list devices` first. A shut-down device can still hold valuable app state.
+- `--brave-cache` includes service worker CacheStorage and may break offline sites. Preserve cookies, logins, history, extensions, IndexedDB and site storage.
+- `--podcasts` covers temporary files and cache. Playback or offline access may be affected.
+- `--prime-video` covers offline downloads. Check whether titles can be downloaded again.
+- `--claude-vm` covers VM bundles. Verify local work is backed up before considering it.
 
-2. **Plan + confirm**
-   - Call out high-impact targets and any app/data impact.
-   - Ask for confirmation before cleanup; do not empty Trash unless explicitly requested.
+## Leave these alone by default
 
-3. **Prepare**
-   - Quit related apps if requested (`--quit-apps` flag).
+- Never sweep Library/Caches, .cache, /tmp, logs, cloud sync caches, account folders or browser profiles wholesale. Preserve sessions, credentials, models, backups, archives and source. Prefer app controls for offline media, Docker or OrbStack disks, device backups and cloud files.
+- Inspect uv with `uv cache dir` and check active uv jobs and lock holders. Never bypass the cache lock with --force. Package-manager clean or prune operations bypass Trash and need separate approval. Bun, Gradle, Cargo and uv stores can support active projects or offline builds.
+- Never relocate app data with a symlink. Sandboxed apps can silently lose access through links to /Volumes. A past Messages relocation broke attachment downloads for nine days. Use Messages retention or iCloud settings, Photos Optimize Mac Storage, or the app's own location setting. Before moving a folder off the boot volume, name the owning app and ask.
 
-4. **Clean up**
-   - Use `scripts/cleanup_targets.sh` with the selected flags and `--apply`.
+## Apply and verify
 
-5. **Verify + wrap up**
-   - Re-run `df -h /System/Volumes/Data`.
-   - Note Trash size and remind to empty Trash to reclaim space.
+1. Check relevant processes and open files. Skip busy targets. Ask for explicit approval of the exact preview, and separately for quitting any named apps. Never stop unrelated sessions or services.
+2. Repeat the preview immediately before applying. If paths or impact changed, get fresh approval. Run the same selected flags with `--apply` only after confirmation. The script discovers paths anew each time. Use `--quit-apps` only when explicitly requested. It requests normal quit for supported selected GUI apps on apply only. It cannot stop build tools.
+3. Verify the original paths, `du -xsh ~/.Trash` and `df -h /System/Volumes/Data`. If a move fails, check for partial moves or recreated paths before retrying. Report moved bytes separately from the measured change in free space. Trash on the same disk still uses space. Explain how to restore via Finder and review existing Trash before emptying. Never empty it without explicit approval.
 
-## Targets Cheat Sheet (Common Safe Wins)
+## Diskclean
 
-- **Xcode + Simulators**
-  - `~/Library/Developer/XCTestDevices`
-  - `~/Library/Developer/CoreSimulator/Devices`
-  - `~/Library/Developer/Xcode/iOS DeviceSupport`
-  - `~/Library/Developer/Xcode/UserData/Previews`
-  - `~/Library/Developer/Xcode/DerivedData`
-- **Claude**
-  - `~/Library/Application Support/Claude/vm_bundles`
-- **Podcasts**
-  - `~/Library/Containers/com.apple.podcasts/Data/tmp`
-  - `~/Library/Group Containers/243LU875E5.groups.com.apple.podcasts/Library/Cache`
-- **Prime Video**
-  - `~/Library/Containers/com.amazon.aiv.AIVApp/Data/Library/com.apple.UserManagedAssets*`
-- **Brave (cache only)**
-  - Paths are discovered at run time, not hardcoded, because Brave's layout differs
-    between versions and installs.
-  - Roots searched: `~/Library/Application Support/BraveSoftware/Brave-Browser` and
-    `~/Library/Caches/BraveSoftware/Brave-Browser` (each only if present), at the
-    browser root and in every profile (`Default` and any `Profile N`).
-  - Cache directory names matched: `Cache`, `Code Cache`, `GPUCache`, `ShaderCache`,
-    `GrShaderCache`, `DawnGraphiteCache`, `DawnWebGPUCache`, `GraphiteDawnCache`,
-    `component_crx_cache`, `extensions_crx_cache`, `Service Worker/CacheStorage`.
-  - Never selected: `Local Storage`, `Session Storage`, `IndexedDB`, `Cookies`,
-    `History`, `Extensions`, `Local Extension Settings`, `Extension State`,
-    `WebStorage`, `blob_storage`. Those are user data, not cache.
-  - If nothing matches, the script names the roots it searched on stderr instead of
-    reporting success.
-- **uv cache (manual, not scripted)**
-  - `uv cache clean` blocks on the cache `.lock` held by any long-running `uv run`
-    service (for example a launchd `uv run uvicorn`) and waits about 300s; use
-    `uv cache clean --force` to skip the in-use check.
-
-## Scripts
-
-- `scripts/scan_disk_usage.sh`: fast usage snapshot for common macOS locations.
-- `scripts/cleanup_targets.sh`: curated cleanup with `trash`, supporting flags:
-  - `--xcode`, `--claude-vm`, `--podcasts`, `--prime-video`, `--brave-cache`, `--all`
-  - `--apply` to perform cleanup (default is dry run)
-  - `--quit-apps` to stop related apps first
+For local click-through review, Diskclean runs on each Mac at http://127.0.0.1:4510 (local only). Its Quick wins list uses the original five flags. New flags are available through this skill's scripts. Preserve the `Targets to move to Trash:` header, `- <path>` lines and terminating blank line. Run `bun run smoke` in ~/dev/diskclean after changing that interface.
