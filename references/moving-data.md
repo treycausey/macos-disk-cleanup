@@ -30,8 +30,8 @@ If this Mac has a private notes file on data already moved (`~/machine-sync/READ
 1. Quit the app that owns the data. Check for open files with `lsof +D DIR`. Test `pgrep` on its own: in `pgrep X | cut ... && echo running` the message always prints.
 2. Copy with `rsync -a` or `ditto`. Then compare with `rsync -anci --delete SRC/ DST/`: no output means every checksum matches. Without `-i` it prints nothing even when files differ.
 3. Move the original to the Trash. Do not delete it yet.
-4. Attach the new location at the old path, or change the setting. Edit an app's config file only while the app is closed, because it may write its own copy back when it quits.
-5. Start the app and check that it opens the data: a count of items, a database check, one real use.
+4. Attach the new location at the old path, or change the setting. Update any launchd plists, environment files, or app configs that reference the path (editing an app's config file only while the app is closed, because it may write its own copy back when it quits), then restart affected background services.
+5. **Post-move live-writer check:** Confirm the mount and real path (`df -h PATH`, `ls -ldO PATH`), start the app or service, and test both reading existing data and a real live writer (create a new file, run a live download/export, or boot a simulator/tool against the moved path) before reporting the move done.
 6. Test once with the disk missing. The app must not write to the startup disk, and it must recover when the disk is back.
 
 ## 5. Finish it

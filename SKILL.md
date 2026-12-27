@@ -75,7 +75,7 @@ The original flags have broader consequences. **Never use --all as a routine cle
 2. Repeat the preview immediately before applying. If paths or impact changed since the user agreed, ask again. Run the same selected flags with `--apply`. The script discovers paths anew each time. Use `--quit-apps` only when explicitly requested. It requests normal quit for supported selected GUI apps on apply only. It cannot stop build tools.
 3. Verify the original paths, `du -xsh ~/.Trash` and `df -h /System/Volumes/Data`. If a move fails, check for partial moves or recreated paths before retrying. Report moved bytes separately from the measured change in free space. **Trash on the same disk still uses space**, so nothing is freed until it is emptied. Explain how to restore via Finder.
 4. Before asking to empty the Trash, list what is in it, including items from other work. If it holds the old copy of moved data, wait until a backup of the new location has succeeded.
-5. Check again a day later when you can. Look for caches that came back, and for backups or scheduled jobs that the change broke.
+5. **Post-move live-writer and mount check:** After moving data to another disk, verify the mount and real path (`df -h PATH`, `ls -ldO PATH`), update any launchd plists, environment files, or app configs that point at the old location (restarting affected services), and immediately test each live writer (e.g., write a fresh download/export or launch a simulator/app against the moved folder). Check again a day later for caches that came back or scheduled jobs that broke.
 
 ## Diskclean
 
