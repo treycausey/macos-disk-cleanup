@@ -103,7 +103,13 @@ eligible() {
 
 add_if_exists() {
   local path="$1" existing
-  eligible "$path" || return 0
+  if ! eligible "$path"; then
+    # Say so: a silent skip looks like "nothing there" when the data was moved to another disk.
+    if [[ -e "$path" || -L "$path" ]]; then
+      echo "Kept (mounted, linked or on another volume): $path" >&2
+    fi
+    return 0
+  fi
   if (( ${#TARGETS[@]} )); then
     for existing in "${TARGETS[@]}"; do
       [[ "$path" != "$existing" ]] || return 0

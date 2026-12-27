@@ -28,6 +28,10 @@ for tool in pkill pgrep osascript; do
   # shellcheck disable=SC2016
   printf '#!/bin/bash\ntouch "$HOME/called"\n' > "$fixture/bin/$tool"
 done
+# Keep the scan out of this Mac's real temporary folders.
+mkdir -p "$fixture/user-temp/T/scratch" "$fixture/shared-temp/session"
+printf '#!/bin/bash\necho "%s/user-temp/T/"\n' "$fixture" > "$fixture/bin/getconf"
+export SCAN_SHARED_TEMP="$fixture/shared-temp"
 chmod +x "$fixture/bin/"*
 cleanup="$repo/scripts/cleanup_targets.sh"
 scan="$repo/scripts/scan_disk_usage.sh"
@@ -35,7 +39,9 @@ scan="$repo/scripts/scan_disk_usage.sh"
 [[ ! -e "$HOME/called" ]]
 ! /usr/bin/grep -q 'Library/Caches' "$fixture/all" || exit 1
 "$cleanup" --python-cache --chrome-cache --npm-cache --arduino-cache --swift-cache \
-  --sccache --derived-data --derived-data --sizes > "$fixture/preview"
+  --sccache --derived-data --derived-data --sizes > "$fixture/preview" 2> "$fixture/kept"
+/usr/bin/grep -Fxq "Kept (mounted, linked or on another volume): $cache/pip" "$fixture/kept"
+if /usr/bin/grep -Fq "$cache/pip" "$fixture/preview"; then exit 1; fi
 [[ $(/usr/bin/grep -c '^- ' "$fixture/preview") == 8 ]]
 for item in "Profile 1/Cache" "Profile 1/Code Cache" _cacache com.apple.python DerivedData Mozilla.sccache org.swift.swiftpm arduino/sketches; do
   /usr/bin/grep -Fq "$item" "$fixture/preview"
@@ -44,6 +50,7 @@ done
 "$scan" --quick > "$fixture/quick"
 /usr/bin/grep -Fq '.cache/uv' "$fixture/quick"
 /usr/bin/grep -Fq 'CloudKit' "$fixture/quick"
+/usr/bin/grep -Fq 'shared-temp/session' "$fixture/quick"
 if /usr/bin/grep -q 'Top-level home usage' "$fixture/quick"; then exit 1; fi
 mkfile -n 2g "$HOME/dev/external"
 mkfile -n 2g "$HOME/Downloads/local"

@@ -42,6 +42,17 @@ for name in .Trash .npm/_cacache .bun/install/cache .gradle/caches .cargo/regist
   if safe_path "$ROOT" "$ROOT/$name"; then paths+=("$ROOT/$name"); fi
 done
 if (( ${#paths[@]} )); then disk_usage -sh "${paths[@]}" | sort -rh; fi
+
+# Only for the current user: another home's temporary folder is not known.
+if [[ "$ROOT" == "${HOME%/}" ]]; then
+  printf '\n=== Temporary folders (largest 20; du counts APFS clones in full) ===\n'
+  temps=()
+  user_temp=$(dirname "$(getconf DARWIN_USER_TEMP_DIR)")
+  for path in "/private${user_temp#/private}" "${SCAN_SHARED_TEMP:-/private/tmp}"; do
+    if on_data "$path"; then temps+=("$path"); fi
+  done
+  if (( ${#temps[@]} )); then disk_usage -h -d 2 "${temps[@]}" | sort -rh | sed -n '1,20p'; fi
+fi
 if $quick; then exit 0; fi
 
 printf '\n=== Top-level home usage (largest 20) ===\n'
